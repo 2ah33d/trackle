@@ -10,16 +10,20 @@ public sealed class GlobalInputHook : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly NativeMethods.LowLevelHookProc _keyboardProc;
     private readonly NativeMethods.LowLevelHookProc _mouseProc;
+    private readonly DispatcherTimer _holdTimer;
 
     private IntPtr _keyboardHookId = IntPtr.Zero;
     private IntPtr _mouseHookId = IntPtr.Zero;
 
     private bool _isEnabled = true;
-    private TriggerModifier _triggerModifier = TriggerModifier.LeftAlt;
+    private TriggerAction _triggerAction = TriggerAction.HoldAltOnly;
+    private TriggerModifier _triggerModifier = TriggerModifier.AnyAlt;
+    private Func<bool>? _shouldLockTouchpadCursor;
 
     private bool _isHudActive;
     private bool _altGestureConsumed;
     private bool _swallowNextLeftUp;
+    private bool _otherKeyPressedDuringHold;
     private bool _disposed;
 
     public event Action<int, int>? HudActivated;
@@ -30,19 +34,41 @@ public sealed class GlobalInputHook : IDisposable
         _dispatcher = dispatcher;
         _keyboardProc = KeyboardHookCallback;
         _mouseProc = MouseHookCallback;
+
+        _holdTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(150)
+        };
+        _holdTimer.Tick += OnHoldTimerTick;
     }
 
-    public void Configure(bool isEnabled, TriggerModifier triggerModifier)
+    public void SetTouchpadCursorLockPredicate(Func<bool> predicate)
+    {
+        _shouldLockTouchpadCursor = predicate;
+    }
+
+    public void Configure(bool isEnabled, TriggerAction triggerAction, TriggerModifier triggerModifier)
     {
         _isEnabled = isEnabled;
+        _triggerAction = triggerAction;
         _triggerModifier = triggerModifier;
-        if (!isEnabled && _isHudActive)
+
+        if (!isEnabled)
         {
-            _isHudActive = false;
-            _altGestureConsumed = false;
-            _swallowNextLeftUp = false;
-            _dispatcher.BeginInvoke(() => HudDeactivated?.Invoke());
+            _holdTimer.Stop();
+            if (_isHudActive)
+            {
+                _isHudActive = false;
+                _altGestureConsumed = false;
+                _swallowNextLeftUp = false;
+                _dispatcher.BeginInvoke(() => HudDeactivated?.Invoke());
+            }
         }
+    }
+
+    public void MarkGestureInteracted()
+    {
+        _altGestureConsumed = true;
     }
 
     public void Start()
@@ -60,28 +86,87 @@ public sealed class GlobalInputHook : IDisposable
         _mouseHookId = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _mouseProc, moduleHandle, 0);
     }
 
-    public void NotifyHudClosedExternally()
+    private void OnHoldTimerTick(object? sender, EventArgs e)
     {
-        _isHudActive = false;
-        _swallowNextLeftUp = false;
+        _holdTimer.Stop();
+
+        if (!_isEnabled || _isHudActive || _otherKeyPressedDuringHold || _triggerAction != TriggerAction.HoldAltOnly)
+        {
+            return;
+        }
+
+        if (IsTriggerModifierHeld())
+        {
+            _isHudActive = true;
+            _altGestureConsumed = true;
+            NativeMethods.SendMaskedKey();
+
+            NativeMethods.GetCursorPos(out var pt);
+            HudActivated?.Invoke(pt.X, pt.Y);
+        }
     }
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0)
+        if (nCode >= 0 && _isEnabled)
         {
             int msg = wParam.ToInt32();
             var kb = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
             ushort vk = (ushort)kb.vkCode;
 
+            // Ignore our own synthetic masked key event (0xE8)
+            if (vk == NativeMethods.VK_MASK_UNASSIGNED)
+            {
+                return NativeMethods.CallNextHookEx(_keyboardHookId, nCode, wParam, lParam);
+            }
+
+            bool isKeyDown = msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN;
             bool isKeyUp = msg == NativeMethods.WM_KEYUP || msg == NativeMethods.WM_SYSKEYUP;
 
-            if (isKeyUp && IsRelevantModifierKey(vk))
+            if (isKeyDown)
             {
+                if (IsModifierKey(vk))
+                {
+                    if (_triggerAction == TriggerAction.HoldAltOnly &&
+                        !_isHudActive &&
+                        !_otherKeyPressedDuringHold &&
+                        !_holdTimer.IsEnabled &&
+                        WillSatisfyModifierOnDown(vk))
+                    {
+                        _dispatcher.BeginInvoke(() =>
+                        {
+                            if (!_isHudActive && !_otherKeyPressedDuringHold)
+                            {
+                                _holdTimer.Stop();
+                                _holdTimer.Start();
+                            }
+                        });
+                    }
+                }
+                else
+                {
+                    // Another key was pressed (e.g., Alt+Tab, Alt+F4, Alt+Space) -> cancel hold trigger
+                    // and dismiss HUD if open so native Windows shortcuts work seamlessly.
+                    _otherKeyPressedDuringHold = true;
+                    _dispatcher.BeginInvoke(() => _holdTimer.Stop());
+
+                    if (_isHudActive)
+                    {
+                        _isHudActive = false;
+                        _altGestureConsumed = false;
+                        _swallowNextLeftUp = false;
+                        _dispatcher.BeginInvoke(() => HudDeactivated?.Invoke());
+                    }
+                }
+            }
+            else if (isKeyUp && IsRelevantModifierKey(vk))
+            {
+                _otherKeyPressedDuringHold = false;
+                _dispatcher.BeginInvoke(() => _holdTimer.Stop());
+
                 if (_isHudActive || _altGestureConsumed)
                 {
-                    // Mask Alt release so Windows does not focus the active window's menu bar.
-                    if (vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU)
+                    if (vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU || vk == NativeMethods.VK_MENU)
                     {
                         NativeMethods.SendMaskedKey();
                     }
@@ -108,6 +193,18 @@ public sealed class GlobalInputHook : IDisposable
         {
             int msg = wParam.ToInt32();
 
+            // While HUD is open and finger is actively touching the Precision Touchpad in 1:1 mode,
+            // keep the desktop cursor locked in place and swallow accidental touchpad tap-clicks.
+            if (_isHudActive && _shouldLockTouchpadCursor != null && _shouldLockTouchpadCursor())
+            {
+                if (msg == NativeMethods.WM_MOUSEMOVE ||
+                    msg == NativeMethods.WM_LBUTTONDOWN ||
+                    msg == NativeMethods.WM_LBUTTONUP)
+                {
+                    return (IntPtr)1;
+                }
+            }
+
             if (msg == NativeMethods.WM_LBUTTONDOWN)
             {
                 if (!_isHudActive && IsTriggerModifierHeld())
@@ -116,15 +213,14 @@ public sealed class GlobalInputHook : IDisposable
                     _isHudActive = true;
                     _altGestureConsumed = true;
                     _swallowNextLeftUp = true;
+                    _dispatcher.BeginInvoke(() => _holdTimer.Stop());
 
-                    // Pre-emptively inject masked key so Windows cancels menu activation.
                     NativeMethods.SendMaskedKey();
 
                     int ptX = ms.pt.X;
                     int ptY = ms.pt.Y;
                     _dispatcher.BeginInvoke(() => HudActivated?.Invoke(ptX, ptY));
 
-                    // Swallow the activation click so the underlying app is never disturbed.
                     return (IntPtr)1;
                 }
             }
@@ -138,30 +234,58 @@ public sealed class GlobalInputHook : IDisposable
         return NativeMethods.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
     }
 
-    private bool IsTriggerModifierHeld()
+    private static bool IsModifierKey(ushort vk) =>
+        vk == NativeMethods.VK_LMENU ||
+        vk == NativeMethods.VK_RMENU ||
+        vk == NativeMethods.VK_MENU ||
+        vk == NativeMethods.VK_LCONTROL ||
+        vk == NativeMethods.VK_RCONTROL ||
+        vk == NativeMethods.VK_CONTROL;
+
+    private bool WillSatisfyModifierOnDown(ushort newlyPressedVk)
     {
-        bool leftAlt = IsKeyDown(NativeMethods.VK_LMENU);
-        bool rightAlt = IsKeyDown(NativeMethods.VK_RMENU);
-        bool anyCtrl = IsKeyDown(NativeMethods.VK_LCONTROL) || IsKeyDown(NativeMethods.VK_RCONTROL);
+        bool leftAlt = IsKeyDown(NativeMethods.VK_LMENU) || newlyPressedVk == NativeMethods.VK_LMENU;
+        bool rightAlt = IsKeyDown(NativeMethods.VK_RMENU) || newlyPressedVk == NativeMethods.VK_RMENU;
+        bool genericAlt = IsKeyDown(NativeMethods.VK_MENU) || newlyPressedVk == NativeMethods.VK_MENU;
+        bool anyAlt = leftAlt || rightAlt || genericAlt;
+        bool anyCtrl = IsKeyDown(NativeMethods.VK_LCONTROL) || IsKeyDown(NativeMethods.VK_RCONTROL) ||
+                       IsKeyDown(NativeMethods.VK_CONTROL) ||
+                       newlyPressedVk == NativeMethods.VK_LCONTROL || newlyPressedVk == NativeMethods.VK_RCONTROL;
 
         return _triggerModifier switch
         {
             TriggerModifier.LeftAlt => leftAlt && !anyCtrl,
-            TriggerModifier.RightAlt => rightAlt && !anyCtrl,
-            TriggerModifier.AnyAlt => (leftAlt || rightAlt) && !anyCtrl,
-            TriggerModifier.AltCtrl => (leftAlt || rightAlt) && anyCtrl,
-            _ => leftAlt
+            TriggerModifier.RightAlt => rightAlt,
+            TriggerModifier.AnyAlt => anyAlt,
+            TriggerModifier.AltCtrl => anyAlt && anyCtrl,
+            _ => anyAlt
+        };
+    }
+
+    private bool IsTriggerModifierHeld()
+    {
+        bool leftAlt = IsKeyDown(NativeMethods.VK_LMENU);
+        bool rightAlt = IsKeyDown(NativeMethods.VK_RMENU);
+        bool anyAlt = leftAlt || rightAlt || IsKeyDown(NativeMethods.VK_MENU);
+        bool anyCtrl = IsKeyDown(NativeMethods.VK_LCONTROL) || IsKeyDown(NativeMethods.VK_RCONTROL) || IsKeyDown(NativeMethods.VK_CONTROL);
+
+        return _triggerModifier switch
+        {
+            TriggerModifier.LeftAlt => leftAlt && !anyCtrl,
+            TriggerModifier.RightAlt => rightAlt,
+            TriggerModifier.AnyAlt => anyAlt,
+            TriggerModifier.AltCtrl => anyAlt && anyCtrl,
+            _ => anyAlt
         };
     }
 
     private bool IsRelevantModifierKey(ushort vk) => _triggerModifier switch
     {
-        TriggerModifier.LeftAlt => vk == NativeMethods.VK_LMENU,
-        TriggerModifier.RightAlt => vk == NativeMethods.VK_RMENU,
-        TriggerModifier.AnyAlt => vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU,
-        TriggerModifier.AltCtrl => vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU ||
-                                   vk == NativeMethods.VK_LCONTROL || vk == NativeMethods.VK_RCONTROL,
-        _ => vk == NativeMethods.VK_LMENU
+        TriggerModifier.LeftAlt => vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_MENU,
+        TriggerModifier.RightAlt => vk == NativeMethods.VK_RMENU || vk == NativeMethods.VK_MENU,
+        TriggerModifier.AnyAlt => vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU || vk == NativeMethods.VK_MENU,
+        TriggerModifier.AltCtrl => IsModifierKey(vk),
+        _ => vk == NativeMethods.VK_LMENU || vk == NativeMethods.VK_RMENU || vk == NativeMethods.VK_MENU
     };
 
     private static bool IsKeyDown(int vk) => (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -174,6 +298,7 @@ public sealed class GlobalInputHook : IDisposable
         }
 
         _disposed = true;
+        _holdTimer.Stop();
 
         if (_keyboardHookId != IntPtr.Zero)
         {
@@ -188,4 +313,3 @@ public sealed class GlobalInputHook : IDisposable
         }
     }
 }
-

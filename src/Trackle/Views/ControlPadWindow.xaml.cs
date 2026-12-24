@@ -13,16 +13,16 @@ namespace Trackle.Views;
 
 public partial class ControlPadWindow : Window
 {
-    private const double BaseFrameWidth = 420.0;
-    private const double BaseFrameHeight = 260.0;
+    private const double BaseFrameWidth = 440.0;
+    private const double BaseFrameHeight = 276.0;
     private const double ShadowMargin = 20.0;
 
-    private static readonly SolidColorBrush TileDefaultBrush = new(System.Windows.Media.Color.FromRgb(0x2A, 0x2A, 0x2E));
-    private static readonly SolidColorBrush TileHoverBrush = new(System.Windows.Media.Color.FromRgb(0x3A, 0x3A, 0x40));
-    private static readonly SolidColorBrush TilePressedBrush = new(System.Windows.Media.Color.FromRgb(0x48, 0x48, 0x52));
+    private static readonly SolidColorBrush TileDefaultBrush = new(System.Windows.Media.Color.FromArgb(0xCC, 0x2A, 0x2A, 0x30));
+    private static readonly SolidColorBrush TileHoverBrush = new(System.Windows.Media.Color.FromArgb(0xEE, 0x3B, 0x82, 0xF6));
+    private static readonly SolidColorBrush TilePressedBrush = new(System.Windows.Media.Color.FromArgb(0xFF, 0x25, 0x63, 0xEB));
     private static readonly SolidColorBrush VolumeActiveBrush = new(System.Windows.Media.Color.FromRgb(0x3B, 0x82, 0xF6));
     private static readonly SolidColorBrush VolumeMutedBrush = new(System.Windows.Media.Color.FromRgb(0x4B, 0x55, 0x63));
-    private static readonly SolidColorBrush BrightnessRestBrush = new(System.Windows.Media.Color.FromRgb(0x52, 0x52, 0x5B));
+    private static readonly SolidColorBrush BrightnessRestBrush = new(System.Windows.Media.Color.FromRgb(0x6E, 0x71, 0x7A));
     private static readonly SolidColorBrush BrightnessActiveBrush = new(System.Windows.Media.Color.FromRgb(0xEA, 0xB3, 0x08));
 
     private static readonly Geometry SpeakerHighGeometry = Geometry.Parse(
@@ -38,6 +38,7 @@ public partial class ControlPadWindow : Window
     private readonly MediaService _mediaService;
     private readonly PrecisionTouchpadReader _touchpadReader;
     private readonly DispatcherTimer _readoutHideTimer;
+    private readonly DispatcherTimer _previewDismissTimer;
 
     private HwndSource? _hwndSource;
     private AppSettings _settings;
@@ -55,11 +56,23 @@ public partial class ControlPadWindow : Window
     private bool _isBrightnessSupported = true;
 
     // Precision Touchpad 1:1 tracking state
+    private enum TouchZone
+    {
+        None,
+        TopMedia,
+        LeftBrightness,
+        RightVolume,
+        CenterPad
+    }
+
     private bool _ptpWasTouching;
+    private TouchZone _ptpActiveZone = TouchZone.None;
     private double _ptpStartX;
     private double _ptpLastX;
     private double _ptpLastY;
     private bool _ptpCenterSwipeFired;
+
+    public bool IsHudActive => _isVisibleState;
 
     public ControlPadWindow(
         SettingsService settingsService,
@@ -79,12 +92,22 @@ public partial class ControlPadWindow : Window
 
         _readoutHideTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(550)
+            Interval = TimeSpan.FromMilliseconds(700)
         };
         _readoutHideTimer.Tick += (_, _) =>
         {
             _readoutHideTimer.Stop();
             FadeReadout(false);
+        };
+
+        _previewDismissTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(3.5)
+        };
+        _previewDismissTimer.Tick += (_, _) =>
+        {
+            _previewDismissTimer.Stop();
+            DismissHud();
         };
 
         _touchpadReader.TouchContactUpdated += OnPrecisionTouchpadUpdated;
@@ -93,13 +116,12 @@ public partial class ControlPadWindow : Window
         Loaded += (_, _) =>
         {
             UpdateVolumeVisuals();
-            UpdateBrightnessVisuals(showThumb: false);
+            UpdateBrightnessVisuals(activeHighlight: false);
         };
     }
 
     public void EnsureInitializedHidden()
     {
-        // Force handle creation and attach Win32 styles + Raw Input without flashing on screen.
         Left = -10000;
         Top = -10000;
         Show();
@@ -145,48 +167,74 @@ public partial class ControlPadWindow : Window
         Width = OuterFrame.Width + (ShadowMargin * 2);
         Height = OuterFrame.Height + (ShadowMargin * 2);
 
+        Visibility hintVis = _settings.ShowGestureHints ? Visibility.Visible : Visibility.Collapsed;
+        PrevHintLabel.Visibility = hintVis;
+        PlayHintLabel.Visibility = hintVis;
+        NextHintLabel.Visibility = hintVis;
+        GestureGuidePanel.Visibility = hintVis;
+
+        Visibility centerSeekVis = _settings.CenterPadBehavior == CenterPadBehavior.HorizontalMediaSeek
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CenterSwipeHintLeft.Visibility = centerSeekVis;
+        CenterSwipeHintRight.Visibility = centerSeekVis;
+
         if (_isVisibleState)
         {
             RootHost.Opacity = _settings.Opacity;
             UpdateVolumeVisuals();
-            UpdateBrightnessVisuals(showThumb: _isDraggingBrightness);
+            UpdateBrightnessVisuals(activeHighlight: _isDraggingBrightness);
         }
+    }
+
+    public void PreviewHud()
+    {
+        _previewDismissTimer.Stop();
+        NativeMethods.GetCursorPos(out var pt);
+        ShowAtTriggerPoint(pt.X, pt.Y);
+        _previewDismissTimer.Start();
     }
 
     public void ShowAtTriggerPoint(int cursorX, int cursorY)
     {
+        _previewDismissTimer.Stop();
         var cursorPx = new NativeMethods.POINT { X = cursorX, Y = cursorY };
+
         _isVisibleState = true;
         _isDraggingVolume = false;
         _isDraggingBrightness = false;
         _isDraggingCenter = false;
         _ptpWasTouching = false;
+        _ptpActiveZone = TouchZone.None;
         _ptpCenterSwipeFired = false;
+        TouchPointer.Opacity = 0;
 
-        PositionOnActiveMonitor(cursorPx);
-
-        // Read audio state synchronously (instant COM call).
+        // Read audio state immediately.
         var (volume, isMuted, _) = _audioService.GetState();
         _currentVolume = volume;
         _isMuted = isMuted;
 
-        // Show immediately with smooth 110ms fade-in + subtle scale.
         if (!IsVisible)
         {
             Show();
         }
 
+        PositionOnActiveMonitor(cursorPx);
+
         UpdateLayout();
+        ReadoutPanel.BeginAnimation(OpacityProperty, null);
+        ReadoutPanel.Opacity = 0;
+        GestureGuidePanel.BeginAnimation(OpacityProperty, null);
+        GestureGuidePanel.Opacity = _settings.ShowGestureHints ? 1.0 : 0.0;
+
         UpdateVolumeVisuals();
-        UpdateBrightnessVisuals(showThumb: false);
+        UpdateBrightnessVisuals(activeHighlight: false);
 
         AnimateShow();
 
-        // Refresh brightness asynchronously for the active monitor so UI thread is never blocked.
         IntPtr hMonitor = NativeMethods.MonitorFromPoint(cursorPx, NativeMethods.MONITOR_DEFAULTTONEAREST);
         _ = RefreshBrightnessAsync(hMonitor);
 
-        // Enable Precision Touchpad 1:1 capture if selected and supported.
         bool usePtp = _settings.ActivationMode == ActivationMode.PrecisionTouchpad &&
                       _touchpadReader.IsPrecisionTouchpadAvailable;
         _touchpadReader.SetCapturing(usePtp);
@@ -200,18 +248,19 @@ public partial class ControlPadWindow : Window
             _currentBrightness = level / 100.0;
             _isBrightnessSupported = supported;
 
-            BrightnessRailHost.Opacity = supported ? 1.0 : 0.35;
+            BrightnessRailHost.Opacity = supported ? 1.0 : 0.38;
             BrightnessRailHost.Cursor = supported ? System.Windows.Input.Cursors.SizeNS : System.Windows.Input.Cursors.No;
             BrightnessRailHost.ToolTip = supported
                 ? $"Brightness ({_brightnessService.BackendLabel})"
                 : "Brightness control is not supported on this monitor";
 
-            UpdateBrightnessVisuals(showThumb: _isDraggingBrightness);
+            UpdateBrightnessVisuals(activeHighlight: _isDraggingBrightness);
         });
     }
 
     public void DismissHud()
     {
+        _previewDismissTimer.Stop();
         if (!_isVisibleState)
         {
             return;
@@ -221,7 +270,10 @@ public partial class ControlPadWindow : Window
         _isDraggingVolume = false;
         _isDraggingBrightness = false;
         _isDraggingCenter = false;
+        _ptpWasTouching = false;
+        _ptpActiveZone = TouchZone.None;
         _touchpadReader.SetCapturing(false);
+        TouchPointer.Opacity = 0;
 
         if (Mouse.Captured != null)
         {
@@ -240,13 +292,20 @@ public partial class ControlPadWindow : Window
             cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>()
         };
 
-        double dpiScale = 1.0;
-        if (NativeMethods.GetDpiForMonitor(hMonitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX > 0)
+        // Use WPF's active Visual DPI scale to ensure exact pixel-to-DIP conversion on 125%/150%/200% displays.
+        var wpfDpi = VisualTreeHelper.GetDpi(this);
+        double dpiScale = wpfDpi.DpiScaleX > 0 ? wpfDpi.DpiScaleX : 1.0;
+
+        if (NativeMethods.GetDpiForMonitor(hMonitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint monDpiX, out _) == 0 && monDpiX > 0)
         {
-            dpiScale = dpiX / 96.0;
+            dpiScale = monDpiX / 96.0;
         }
 
-        double workLeft = 0, workTop = 0, workRight = SystemParameters.WorkArea.Right, workBottom = SystemParameters.WorkArea.Bottom;
+        double workLeft = SystemParameters.WorkArea.Left;
+        double workTop = SystemParameters.WorkArea.Top;
+        double workRight = SystemParameters.WorkArea.Right;
+        double workBottom = SystemParameters.WorkArea.Bottom;
+
         if (NativeMethods.GetMonitorInfo(hMonitor, ref mi))
         {
             workLeft = mi.rcWork.Left / dpiScale;
@@ -263,25 +322,23 @@ public partial class ControlPadWindow : Window
 
         switch (_settings.HudPosition)
         {
-            case HudPosition.BottomCenter:
-                targetLeft = workLeft + ((workRight - workLeft - Width) / 2.0);
-                targetTop = workBottom - Height - 28.0;
-                break;
-
             case HudPosition.CenterOfScreen:
                 targetLeft = workLeft + ((workRight - workLeft - Width) / 2.0);
                 targetTop = workTop + ((workBottom - workTop - Height) / 2.0);
                 break;
 
             case HudPosition.NearCursor:
-            default:
-                // Center the neutral pad directly over the cursor so starting a gesture is effortless.
                 targetLeft = cursorDipX - (Width / 2.0);
-                targetTop = cursorDipY - (Height * 0.56);
+                targetTop = cursorDipY - (Height * 0.55);
+                break;
+
+            case HudPosition.BottomCenter:
+            default:
+                targetLeft = workLeft + ((workRight - workLeft - Width) / 2.0);
+                targetTop = workBottom - Height - 36.0;
                 break;
         }
 
-        // Clamp inside active monitor work area.
         Left = Math.Clamp(targetLeft, workLeft - ShadowMargin + 8, workRight - Width + ShadowMargin - 8);
         Top = Math.Clamp(targetTop, workTop - ShadowMargin + 8, workBottom - Height + ShadowMargin - 8);
     }
@@ -340,8 +397,14 @@ public partial class ControlPadWindow : Window
 
     private void FadeReadout(bool visible)
     {
-        var anim = new DoubleAnimation(visible ? 1.0 : 0.0, TimeSpan.FromMilliseconds(visible ? 80 : 180));
-        ReadoutPanel.BeginAnimation(OpacityProperty, anim);
+        var readoutAnim = new DoubleAnimation(visible ? 1.0 : 0.0, TimeSpan.FromMilliseconds(visible ? 70 : 180));
+        ReadoutPanel.BeginAnimation(OpacityProperty, readoutAnim);
+
+        if (_settings.ShowGestureHints)
+        {
+            var guideAnim = new DoubleAnimation(visible ? 0.08 : 1.0, TimeSpan.FromMilliseconds(visible ? 70 : 200));
+            GestureGuidePanel.BeginAnimation(OpacityProperty, guideAnim);
+        }
     }
 
     private void UpdateVolumeVisuals()
@@ -357,8 +420,8 @@ public partial class ControlPadWindow : Window
         double fillHeight = trackHeight * effective;
         VolumeFill.Height = fillHeight;
         VolumeFill.Background = _isMuted ? VolumeMutedBrush : VolumeActiveBrush;
+        VolumeMiniLabel.Text = _isMuted ? "Mute" : $"{Math.Round(_currentVolume * 100)}%";
 
-        // Position thumb knob centered horizontally at the top edge of the fill level.
         double thumbSize = VolumeThumbGroup.Width;
         double thumbCenterY = trackHeight - fillHeight;
         thumbCenterY = Math.Clamp(thumbCenterY, thumbSize / 2.0, trackHeight - (thumbSize / 2.0));
@@ -367,9 +430,8 @@ public partial class ControlPadWindow : Window
         Canvas.SetTop(VolumeThumbGroup, thumbCenterY - (thumbSize / 2.0));
         VolumeThumbHalo.Fill = _isMuted
             ? new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x38, 0x9C, 0xA3, 0xAF))
-            : new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x52, 0x93, 0xC5, 0xFD));
+            : new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x55, 0x93, 0xC5, 0xFD));
 
-        // Update speaker icon state.
         if (_isMuted || effective <= 0.005)
         {
             SpeakerIconPath.Data = SpeakerMutedGeometry;
@@ -384,7 +446,7 @@ public partial class ControlPadWindow : Window
         }
     }
 
-    private void UpdateBrightnessVisuals(bool showThumb)
+    private void UpdateBrightnessVisuals(bool activeHighlight)
     {
         double trackHeight = BrightnessTrack.ActualHeight;
         double trackWidth = BrightnessTrack.ActualWidth;
@@ -396,7 +458,8 @@ public partial class ControlPadWindow : Window
         double clamped = Math.Clamp(_currentBrightness, 0.0, 1.0);
         double fillHeight = trackHeight * clamped;
         BrightnessFill.Height = fillHeight;
-        BrightnessFill.Background = showThumb ? BrightnessActiveBrush : BrightnessRestBrush;
+        BrightnessFill.Background = activeHighlight ? BrightnessActiveBrush : BrightnessRestBrush;
+        BrightnessMiniLabel.Text = _isBrightnessSupported ? $"{Math.Round(clamped * 100)}%" : "N/A";
 
         double thumbSize = BrightnessThumbGroup.Width;
         double thumbCenterY = trackHeight - fillHeight;
@@ -405,8 +468,7 @@ public partial class ControlPadWindow : Window
         Canvas.SetLeft(BrightnessThumbGroup, (trackWidth - thumbSize) / 2.0);
         Canvas.SetTop(BrightnessThumbGroup, thumbCenterY - (thumbSize / 2.0));
 
-        var thumbAnim = new DoubleAnimation(showThumb && _isBrightnessSupported ? 1.0 : 0.0, TimeSpan.FromMilliseconds(90));
-        BrightnessThumbGroup.BeginAnimation(OpacityProperty, thumbAnim);
+        BrightnessThumbGroup.Opacity = _isBrightnessSupported ? (activeHighlight ? 1.0 : 0.78) : 0.0;
     }
 
     // --- Media Button Handlers ---
@@ -424,7 +486,7 @@ public partial class ControlPadWindow : Window
     {
         ResetTileStyle(PrevTile);
         _mediaService.PreviousTrack();
-        ShowReadout("⏮", "PREVIOUS");
+        ShowReadout("⏮", "PREVIOUS TRACK");
         e.Handled = true;
     }
 
@@ -440,7 +502,7 @@ public partial class ControlPadWindow : Window
     {
         ResetTileStyle(NextTile);
         _mediaService.NextTrack();
-        ShowReadout("⏭", "NEXT");
+        ShowReadout("⏭", "NEXT TRACK");
         e.Handled = true;
     }
 
@@ -568,7 +630,7 @@ public partial class ControlPadWindow : Window
         {
             _isDraggingBrightness = false;
             BrightnessRailHost.ReleaseMouseCapture();
-            UpdateBrightnessVisuals(showThumb: false);
+            UpdateBrightnessVisuals(activeHighlight: false);
             e.Handled = true;
         }
     }
@@ -581,7 +643,7 @@ public partial class ControlPadWindow : Window
         }
 
         double step = e.Delta > 0 ? 0.05 : -0.05;
-        SetBrightnessNormalized(_currentBrightness + step, showThumb: true);
+        SetBrightnessNormalized(_currentBrightness + step, activeHighlight: true);
         e.Handled = true;
     }
 
@@ -594,19 +656,19 @@ public partial class ControlPadWindow : Window
         }
 
         double ratio = 1.0 - (pt.Y / height);
-        SetBrightnessNormalized(ratio, showThumb: true);
+        SetBrightnessNormalized(ratio, activeHighlight: true);
     }
 
-    private void SetBrightnessNormalized(double ratio, bool showThumb)
+    private void SetBrightnessNormalized(double ratio, bool activeHighlight)
     {
         _currentBrightness = Math.Clamp(ratio, 0.0, 1.0);
         int pct = (int)Math.Round(_currentBrightness * 100);
         _brightnessService.SetBrightnessThrottled(pct);
-        UpdateBrightnessVisuals(showThumb: showThumb);
+        UpdateBrightnessVisuals(activeHighlight: activeHighlight);
         ShowReadout($"{pct}%", "BRIGHTNESS");
     }
 
-    // --- Center Pad Handlers (Neutral Dead Zone / Optional Horizontal Seek) ---
+    // --- Center Pad Handlers ---
 
     private void CenterPad_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -637,12 +699,12 @@ public partial class ControlPadWindow : Window
             if (dx > 0)
             {
                 _mediaService.NextTrack();
-                ShowReadout("⏭", "NEXT");
+                ShowReadout("⏭", "NEXT TRACK");
             }
             else
             {
                 _mediaService.PreviousTrack();
-                ShowReadout("⏮", "PREVIOUS");
+                ShowReadout("⏮", "PREVIOUS TRACK");
             }
         }
     }
@@ -657,7 +719,7 @@ public partial class ControlPadWindow : Window
         }
     }
 
-    // --- Precision Touchpad 1:1 Absolute Mapping ---
+    // --- Precision Touchpad 1:1 Absolute Mapping + Live Finger Pointer ---
 
     private void OnPrecisionTouchpadUpdated(double normX, double normY, bool isContactActive)
     {
@@ -675,81 +737,116 @@ public partial class ControlPadWindow : Window
 
             if (isContactActive)
             {
+                // Update live glowing finger indicator on the Control Pad HUD
+                double surfaceW = InteractiveSurface.ActualWidth;
+                double surfaceH = InteractiveSurface.ActualHeight;
+                if (surfaceW > 1 && surfaceH > 1)
+                {
+                    Canvas.SetLeft(TouchPointer, (normX * surfaceW) - (TouchPointer.Width / 2.0));
+                    Canvas.SetTop(TouchPointer, (normY * surfaceH) - (TouchPointer.Height / 2.0));
+                    TouchPointer.Opacity = 1.0;
+                }
+
                 if (!_ptpWasTouching)
                 {
                     _ptpWasTouching = true;
                     _ptpStartX = normX;
                     _ptpCenterSwipeFired = false;
+
+                    // Lock onto the zone where the finger first touched down so vertical swipes feel rock-solid!
+                    if (normY < 0.25)
+                    {
+                        _ptpActiveZone = TouchZone.TopMedia;
+                    }
+                    else if (normX <= 0.23)
+                    {
+                        _ptpActiveZone = TouchZone.LeftBrightness;
+                    }
+                    else if (normX >= 0.77)
+                    {
+                        _ptpActiveZone = TouchZone.RightVolume;
+                    }
+                    else
+                    {
+                        _ptpActiveZone = TouchZone.CenterPad;
+                    }
                 }
 
                 _ptpLastX = normX;
                 _ptpLastY = normY;
 
-                // Top Row (~24% height): highlight targeted media button
-                if (normY < 0.24)
+                switch (_ptpActiveZone)
                 {
-                    PrevTile.Background = normX < 0.33 ? TileHoverBrush : TileDefaultBrush;
-                    PlayPauseTile.Background = normX is >= 0.33 and <= 0.67 ? TileHoverBrush : TileDefaultBrush;
-                    NextTile.Background = normX > 0.67 ? TileHoverBrush : TileDefaultBrush;
-                    return;
-                }
-
-                ResetTileHighlights();
-
-                double railRatio = 1.0 - Math.Clamp((normY - 0.24) / 0.76, 0.0, 1.0);
-
-                // Left Edge (~17% width): Screen Brightness
-                if (normX <= 0.17)
-                {
-                    if (_isBrightnessSupported)
-                    {
-                        SetBrightnessNormalized(railRatio, showThumb: true);
-                    }
-                    return;
-                }
-
-                // Right Edge (~17% width): Master Volume
-                if (normX >= 0.83)
-                {
-                    SetVolumeNormalized(railRatio);
-                    return;
-                }
-
-                // Center Zone: Optional horizontal media seek
-                if (_settings.CenterPadBehavior == CenterPadBehavior.HorizontalMediaSeek && !_ptpCenterSwipeFired)
-                {
-                    double dx = normX - _ptpStartX;
-                    if (Math.Abs(dx) >= 0.22)
-                    {
-                        _ptpCenterSwipeFired = true;
-                        if (dx > 0)
+                    case TouchZone.TopMedia:
+                        if (normY < 0.30)
                         {
-                            _mediaService.NextTrack();
-                            ShowReadout("⏭", "NEXT");
+                            PrevTile.Background = normX < 0.333 ? TileHoverBrush : TileDefaultBrush;
+                            PlayPauseTile.Background = normX is >= 0.333 and <= 0.667 ? TileHoverBrush : TileDefaultBrush;
+                            NextTile.Background = normX > 0.667 ? TileHoverBrush : TileDefaultBrush;
                         }
                         else
                         {
-                            _mediaService.PreviousTrack();
-                            ShowReadout("⏮", "PREVIOUS");
+                            ResetTileHighlights();
                         }
-                    }
+                        break;
+
+                    case TouchZone.LeftBrightness:
+                        ResetTileHighlights();
+                        if (_isBrightnessSupported)
+                        {
+                            double brtRatio = 1.0 - Math.Clamp((normY - 0.23) / 0.74, 0.0, 1.0);
+                            SetBrightnessNormalized(brtRatio, activeHighlight: true);
+                        }
+                        else
+                        {
+                            ShowReadout("N/A", "BRIGHTNESS");
+                        }
+                        break;
+
+                    case TouchZone.RightVolume:
+                        ResetTileHighlights();
+                        double volRatio = 1.0 - Math.Clamp((normY - 0.23) / 0.74, 0.0, 1.0);
+                        SetVolumeNormalized(volRatio);
+                        break;
+
+                    case TouchZone.CenterPad:
+                        ResetTileHighlights();
+                        if (_settings.CenterPadBehavior == CenterPadBehavior.HorizontalMediaSeek && !_ptpCenterSwipeFired)
+                        {
+                            double dx = normX - _ptpStartX;
+                            if (Math.Abs(dx) >= 0.20)
+                            {
+                                _ptpCenterSwipeFired = true;
+                                if (dx > 0)
+                                {
+                                    _mediaService.NextTrack();
+                                    ShowReadout("⏭", "NEXT TRACK");
+                                }
+                                else
+                                {
+                                    _mediaService.PreviousTrack();
+                                    ShowReadout("⏮", "PREVIOUS TRACK");
+                                }
+                            }
+                        }
+                        break;
                 }
             }
             else if (_ptpWasTouching)
             {
                 _ptpWasTouching = false;
-                UpdateBrightnessVisuals(showThumb: false);
+                TouchPointer.Opacity = 0;
+                UpdateBrightnessVisuals(activeHighlight: false);
 
-                // Finger lifted in Top Row -> fire media action
-                if (_ptpLastY < 0.24)
+                if (_ptpActiveZone == TouchZone.TopMedia && _ptpLastY < 0.30)
                 {
                     ResetTileHighlights();
-                    if (_ptpLastX < 0.33)
+                    if (_ptpLastX < 0.333)
                     {
                         _mediaService.PreviousTrack();
-                        ShowReadout("⏮", "PREVIOUS");
+                        ShowReadout("⏮", "PREVIOUS TRACK");
                     }
-                    else if (_ptpLastX <= 0.67)
+                    else if (_ptpLastX <= 0.667)
                     {
                         _mediaService.PlayPause();
                         ShowReadout("⏯", "PLAY / PAUSE");
@@ -757,15 +854,23 @@ public partial class ControlPadWindow : Window
                     else
                     {
                         _mediaService.NextTrack();
-                        ShowReadout("⏭", "NEXT");
+                        ShowReadout("⏭", "NEXT TRACK");
                     }
                 }
+                else
+                {
+                    ResetTileHighlights();
+                }
+
+                _ptpActiveZone = TouchZone.None;
             }
         });
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _previewDismissTimer.Stop();
+        _readoutHideTimer.Stop();
         _touchpadReader.TouchContactUpdated -= OnPrecisionTouchpadUpdated;
         if (_hwndSource != null)
         {
@@ -775,4 +880,3 @@ public partial class ControlPadWindow : Window
         base.OnClosed(e);
     }
 }
-

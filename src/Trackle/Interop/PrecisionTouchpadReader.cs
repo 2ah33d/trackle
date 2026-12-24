@@ -26,6 +26,8 @@ public sealed class PrecisionTouchpadReader : IDisposable
 
     public bool IsPrecisionTouchpadAvailable { get; private set; }
 
+    public bool IsFingerTouching { get; private set; }
+
     public event Action<double, double, bool>? TouchContactUpdated;
 
     public PrecisionTouchpadReader()
@@ -66,6 +68,10 @@ public sealed class PrecisionTouchpadReader : IDisposable
     public void SetCapturing(bool capturing)
     {
         _isCapturing = capturing && _isRegistered && IsPrecisionTouchpadAvailable;
+        if (!_isCapturing)
+        {
+            IsFingerTouching = false;
+        }
     }
 
     private static bool DetectPrecisionTouchpad()
@@ -165,60 +171,89 @@ public sealed class PrecisionTouchpadReader : IDisposable
 
             IntPtr reportBasePtr = IntPtr.Add(rawHidPtr, Marshal.SizeOf<NativeMethods.RAWHID>());
             byte[] report = new byte[rawHid.dwSizeHid];
-            Marshal.Copy(reportBasePtr, report, 0, (int)rawHid.dwSizeHid);
+            ushort[] buttonUsages = new ushort[16];
 
             GCHandle preparsedHandle = GCHandle.Alloc(calibration.PreparsedData, GCHandleType.Pinned);
             try
             {
                 IntPtr preparsedPtr = preparsedHandle.AddrOfPinnedObject();
 
-                int xStatus = NativeMethods.HidP_GetUsageValue(
-                    0,
-                    NativeMethods.HID_USAGE_PAGE_GENERIC,
-                    calibration.XLinkCollection,
-                    NativeMethods.HID_USAGE_GENERIC_X,
-                    out uint rawX,
-                    preparsedPtr,
-                    report,
-                    rawHid.dwSizeHid);
-
-                int yStatus = NativeMethods.HidP_GetUsageValue(
-                    0,
-                    NativeMethods.HID_USAGE_PAGE_GENERIC,
-                    calibration.YLinkCollection,
-                    NativeMethods.HID_USAGE_GENERIC_Y,
-                    out uint rawY,
-                    preparsedPtr,
-                    report,
-                    rawHid.dwSizeHid);
-
-                bool isActive = true;
-                if (calibration.HasContactCount)
+                for (uint idx = 0; idx < rawHid.dwCount; idx++)
                 {
-                    int ccStatus = NativeMethods.HidP_GetUsageValue(
+                    IntPtr singleReportPtr = IntPtr.Add(reportBasePtr, (int)(idx * rawHid.dwSizeHid));
+                    Marshal.Copy(singleReportPtr, report, 0, (int)rawHid.dwSizeHid);
+
+                    int xStatus = NativeMethods.HidP_GetUsageValue(
                         0,
-                        NativeMethods.HID_USAGE_PAGE_DIGITIZER,
-                        calibration.ContactCountLinkCollection,
-                        NativeMethods.HID_USAGE_DIGITIZER_CONTACT_COUNT,
-                        out uint contactCount,
+                        NativeMethods.HID_USAGE_PAGE_GENERIC,
+                        calibration.XLinkCollection,
+                        NativeMethods.HID_USAGE_GENERIC_X,
+                        out uint rawX,
                         preparsedPtr,
                         report,
                         rawHid.dwSizeHid);
 
-                    if (ccStatus == NativeMethods.HIDP_STATUS_SUCCESS)
-                    {
-                        isActive = contactCount > 0;
-                    }
-                }
+                    int yStatus = NativeMethods.HidP_GetUsageValue(
+                        0,
+                        NativeMethods.HID_USAGE_PAGE_GENERIC,
+                        calibration.YLinkCollection,
+                        NativeMethods.HID_USAGE_GENERIC_Y,
+                        out uint rawY,
+                        preparsedPtr,
+                        report,
+                        rawHid.dwSizeHid);
 
-                if (xStatus == NativeMethods.HIDP_STATUS_SUCCESS && yStatus == NativeMethods.HIDP_STATUS_SUCCESS)
-                {
+                    if (xStatus != NativeMethods.HIDP_STATUS_SUCCESS || yStatus != NativeMethods.HIDP_STATUS_SUCCESS)
+                    {
+                        continue;
+                    }
+
+                    // Determine whether Finger 1 TipSwitch (0x42) is active in its link collection.
+                    uint usageCount = (uint)buttonUsages.Length;
+                    int btnStatus = NativeMethods.HidP_GetUsages(
+                        0,
+                        NativeMethods.HID_USAGE_PAGE_DIGITIZER,
+                        calibration.XLinkCollection,
+                        buttonUsages,
+                        ref usageCount,
+                        preparsedPtr,
+                        report,
+                        rawHid.dwSizeHid);
+
+                    bool tipDown = false;
+                    if (btnStatus == NativeMethods.HIDP_STATUS_SUCCESS)
+                    {
+                        for (uint u = 0; u < usageCount; u++)
+                        {
+                            if (buttonUsages[u] == NativeMethods.HID_USAGE_DIGITIZER_TIP_SWITCH)
+                            {
+                                tipDown = true;
+                                break;
+                            }
+                        }
+                    }
+                    else if (calibration.HasContactCount)
+                    {
+                        int ccStatus = NativeMethods.HidP_GetUsageValue(
+                            0,
+                            NativeMethods.HID_USAGE_PAGE_DIGITIZER,
+                            calibration.ContactCountLinkCollection,
+                            NativeMethods.HID_USAGE_DIGITIZER_CONTACT_COUNT,
+                            out uint contactCount,
+                            preparsedPtr,
+                            report,
+                            rawHid.dwSizeHid);
+
+                        tipDown = ccStatus == NativeMethods.HIDP_STATUS_SUCCESS && contactCount > 0;
+                    }
+
                     double xRange = Math.Max(1.0, calibration.XMax - calibration.XMin);
                     double yRange = Math.Max(1.0, calibration.YMax - calibration.YMin);
-                    double normX = Math.Clamp((rawX - calibration.XMin) / xRange, 0.0, 1.0);
-                    double normY = Math.Clamp((rawY - calibration.YMin) / yRange, 0.0, 1.0);
+                    double normX = Math.Clamp(((int)rawX - calibration.XMin) / xRange, 0.0, 1.0);
+                    double normY = Math.Clamp(((int)rawY - calibration.YMin) / yRange, 0.0, 1.0);
 
-                    TouchContactUpdated?.Invoke(normX, normY, isActive);
+                    IsFingerTouching = tipDown;
+                    TouchContactUpdated?.Invoke(normX, normY, tipDown);
                 }
             }
             finally
@@ -268,6 +303,14 @@ public sealed class PrecisionTouchpadReader : IDisposable
                 return null;
             }
 
+            // Ensure this device is actually the Precision Touchpad collection (0x0D / 0x05)
+            if (caps.UsagePage != NativeMethods.HID_USAGE_PAGE_DIGITIZER ||
+                caps.Usage != NativeMethods.HID_USAGE_DIGITIZER_TOUCH_PAD)
+            {
+                _deviceCache[hDevice] = null;
+                return null;
+            }
+
             ushort valueCapsCount = caps.NumberInputValueCaps;
             if (valueCapsCount == 0)
             {
@@ -293,14 +336,14 @@ public sealed class PrecisionTouchpadReader : IDisposable
                 {
                     foundX = true;
                     xMin = vc.LogicalMin;
-                    xMax = vc.LogicalMax;
+                    xMax = vc.LogicalMax > vc.LogicalMin ? vc.LogicalMax : 4095;
                     xLink = vc.LinkCollection;
                 }
                 else if (vc.UsagePage == NativeMethods.HID_USAGE_PAGE_GENERIC && vc.UsageMin == NativeMethods.HID_USAGE_GENERIC_Y && !foundY)
                 {
                     foundY = true;
                     yMin = vc.LogicalMin;
-                    yMax = vc.LogicalMax;
+                    yMax = vc.LogicalMax > vc.LogicalMin ? vc.LogicalMax : 4095;
                     yLink = vc.LinkCollection;
                 }
                 else if (vc.UsagePage == NativeMethods.HID_USAGE_PAGE_DIGITIZER && vc.UsageMin == NativeMethods.HID_USAGE_DIGITIZER_CONTACT_COUNT && !foundContactCount)
@@ -347,6 +390,7 @@ public sealed class PrecisionTouchpadReader : IDisposable
 
         _disposed = true;
         _isCapturing = false;
+        IsFingerTouching = false;
 
         if (_isRegistered && _hwndSource != null)
         {

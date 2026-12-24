@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Threading;
 using System.Windows;
 using Trackle.Interop;
@@ -28,6 +29,11 @@ public partial class App : System.Windows.Application
         _singleInstanceMutex = new Mutex(true, "Trackle_SingleInstance_Mutex_v1", out bool createdNew);
         if (!createdNew)
         {
+            System.Windows.MessageBox.Show(
+                "Trackle is already running in your Windows System Tray!\n\nHold Alt anywhere to bring up the Control Pad.",
+                "Trackle",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
             Shutdown();
             return;
         }
@@ -46,11 +52,17 @@ public partial class App : System.Windows.Application
             _mediaService,
             _touchpadReader);
 
-        // Pre-create HWND silently so hooks, Raw Input, and zero-focus styles attach immediately.
         _hudWindow.EnsureInitializedHidden();
 
         _inputHook = new GlobalInputHook(Dispatcher);
-        _inputHook.Configure(_settingsService.Current.IsEnabled, _settingsService.Current.TriggerModifier);
+        _inputHook.SetTouchpadCursorLockPredicate(() =>
+            _hudWindow.IsHudActive &&
+            _settingsService.Current.ActivationMode == ActivationMode.PrecisionTouchpad &&
+            _touchpadReader.IsPrecisionTouchpadAvailable &&
+            _touchpadReader.IsFingerTouching);
+
+        var cur = _settingsService.Current;
+        _inputHook.Configure(cur.IsEnabled, cur.TriggerAction, cur.TriggerModifier);
         _inputHook.HudActivated += (x, y) => _hudWindow.ShowAtTriggerPoint(x, y);
         _inputHook.HudDeactivated += () => _hudWindow.DismissHud();
         _inputHook.Start();
@@ -58,8 +70,10 @@ public partial class App : System.Windows.Application
         _settingsService.SettingsChanged += OnSettingsChanged;
 
         _trayIconManager = new TrayIconManager(
-            _settingsService.Current.IsEnabled,
+            cur.IsEnabled,
             _startupService.IsStartupEnabled());
+
+        _trayIconManager.PreviewHudRequested += () => _hudWindow.PreviewHud();
 
         _trayIconManager.ToggleEnabledRequested += enabled =>
         {
@@ -76,18 +90,27 @@ public partial class App : System.Windows.Application
         };
 
         _trayIconManager.ExitRequested += () => Shutdown();
+
+        // When launched directly by the user (not via --startup at Windows boot),
+        // open the Settings / Quick Guide window immediately so it never looks invisible!
+        bool silentStartup = e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
+        if (!silentStartup)
+        {
+            OpenSettingsWindow();
+            _trayIconManager.ShowBackgroundHint();
+        }
     }
 
     private void OnSettingsChanged(AppSettings updated)
     {
-        _inputHook?.Configure(updated.IsEnabled, updated.TriggerModifier);
+        _inputHook?.Configure(updated.IsEnabled, updated.TriggerAction, updated.TriggerModifier);
         _trayIconManager?.UpdateEnabledState(updated.IsEnabled);
         _hudWindow?.ApplySettings(updated);
     }
 
     private void OpenSettingsWindow()
     {
-        if (_settingsService == null || _startupService == null || _touchpadReader == null)
+        if (_settingsService == null || _startupService == null || _touchpadReader == null || _hudWindow == null)
         {
             return;
         }
@@ -101,7 +124,8 @@ public partial class App : System.Windows.Application
         _settingsWindow = new SettingsWindow(
             _settingsService,
             _startupService,
-            _touchpadReader.IsPrecisionTouchpadAvailable);
+            _touchpadReader.IsPrecisionTouchpadAvailable,
+            () => _hudWindow.PreviewHud());
 
         _settingsWindow.Closed += (_, _) =>
         {
@@ -138,4 +162,3 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 }
-

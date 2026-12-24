@@ -14,6 +14,7 @@ public sealed class TrayIconManager : IDisposable
     private readonly Icon _trayIcon;
     private bool _disposed;
 
+    public event Action? PreviewHudRequested;
     public event Action<bool>? ToggleEnabledRequested;
     public event Action? OpenSettingsRequested;
     public event Action<bool>? ToggleStartupRequested;
@@ -24,6 +25,9 @@ public sealed class TrayIconManager : IDisposable
         _trayIcon = CreateMonochromeTrackleIcon();
 
         _menu = new ContextMenuStrip();
+
+        var previewItem = new ToolStripMenuItem("Preview Control Pad");
+        previewItem.Click += (_, _) => PreviewHudRequested?.Invoke();
 
         _enableItem = new ToolStripMenuItem(initiallyEnabled ? "Pause Gestures" : "Enable Gestures")
         {
@@ -53,6 +57,8 @@ public sealed class TrayIconManager : IDisposable
         var exitItem = new ToolStripMenuItem("Exit");
         exitItem.Click += (_, _) => ExitRequested?.Invoke();
 
+        _menu.Items.Add(previewItem);
+        _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_enableItem);
         _menu.Items.Add(settingsItem);
         _menu.Items.Add(_startupItem);
@@ -62,7 +68,7 @@ public sealed class TrayIconManager : IDisposable
         _notifyIcon = new NotifyIcon
         {
             Icon = _trayIcon,
-            Text = "Trackle — Alt + Click Control Pad",
+            Text = "Trackle — Hold Alt for Control Pad",
             ContextMenuStrip = _menu,
             Visible = true
         };
@@ -70,12 +76,21 @@ public sealed class TrayIconManager : IDisposable
         _notifyIcon.DoubleClick += (_, _) => OpenSettingsRequested?.Invoke();
     }
 
+    public void ShowBackgroundHint()
+    {
+        _notifyIcon.ShowBalloonTip(
+            2500,
+            "Trackle is active",
+            "Hold Alt anywhere to bring up the Control Pad.",
+            ToolTipIcon.None);
+    }
+
     public void UpdateEnabledState(bool isEnabled)
     {
         _enableItem.Checked = isEnabled;
         _enableItem.Text = isEnabled ? "Pause Gestures" : "Enable Gestures";
         _notifyIcon.Text = isEnabled
-            ? "Trackle — Alt + Click Control Pad"
+            ? "Trackle — Hold Alt for Control Pad"
             : "Trackle (Paused)";
     }
 
@@ -92,7 +107,6 @@ public sealed class TrayIconManager : IDisposable
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
 
-            // Minimalist white-on-transparent icon inspired by the reference loop-over-pad silhouette
             using var basePen = new Pen(Color.FromArgb(200, 255, 255, 255), 3.2f)
             {
                 StartCap = LineCap.Round,
@@ -106,7 +120,6 @@ public sealed class TrayIconManager : IDisposable
                 EndCap = LineCap.Round
             };
 
-            // Stylized gesture ribbon with loop
             using var path = new GraphicsPath();
             path.AddBezier(
                 new PointF(6f, 18f),
@@ -150,4 +163,3 @@ public sealed class TrayIconManager : IDisposable
         _trayIcon.Dispose();
     }
 }
-

@@ -15,6 +15,7 @@ internal static class NativeMethods
     public const int WM_SYSKEYUP = 0x0105;
 
     // Mouse messages
+    public const int WM_MOUSEMOVE = 0x0200;
     public const int WM_LBUTTONDOWN = 0x0201;
     public const int WM_LBUTTONUP = 0x0202;
 
@@ -29,6 +30,8 @@ internal static class NativeMethods
     public const int WS_EX_NOACTIVATE = 0x08000000;
 
     // Virtual key codes
+    public const ushort VK_MENU = 0x12;
+    public const ushort VK_CONTROL = 0x11;
     public const ushort VK_LMENU = 0xA4;
     public const ushort VK_RMENU = 0xA5;
     public const ushort VK_LCONTROL = 0xA2;
@@ -179,6 +182,17 @@ internal static class NativeMethods
         byte[] report,
         uint reportLength);
 
+    [DllImport("hid.dll", SetLastError = true)]
+    public static extern int HidP_GetUsages(
+        int reportType,
+        ushort usagePage,
+        ushort linkCollection,
+        [Out] ushort[] usageList,
+        ref uint usageLength,
+        IntPtr preparsedData,
+        byte[] report,
+        uint reportLength);
+
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
     {
@@ -322,7 +336,8 @@ internal static class NativeMethods
         public ushort usUsage;
     }
 
-    [StructLayout(LayoutKind.Explicit)]
+    // Must be 32 bytes to match native Win32 sizeof(RID_DEVICE_INFO) union (keyboard arm is 24 bytes).
+    [StructLayout(LayoutKind.Explicit, Size = 32)]
     public struct RID_DEVICE_INFO
     {
         [FieldOffset(0)]
@@ -422,4 +437,3 @@ internal static class NativeMethods
         _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 }
-

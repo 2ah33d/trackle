@@ -36,7 +36,7 @@ public sealed class SettingsService
             {
                 string json = File.ReadAllText(_settingsPath);
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
-                if (loaded != null)
+                if (loaded != null && loaded.SchemaVersion >= 2)
                 {
                     loaded.Opacity = Math.Clamp(loaded.Opacity, 0.50, 1.00);
                     loaded.Scale = Math.Clamp(loaded.Scale, 0.75, 1.50);
@@ -46,14 +46,17 @@ public sealed class SettingsService
         }
         catch
         {
-            // Fall back to defaults if the file is unreadable or corrupt.
+            // Fall back to fresh v2 defaults if unreadable or older schema.
         }
 
-        return new AppSettings();
+        var defaults = new AppSettings();
+        Save(defaults);
+        return defaults;
     }
 
     public void Save(AppSettings updated)
     {
+        updated.SchemaVersion = 2;
         updated.Opacity = Math.Clamp(updated.Opacity, 0.50, 1.00);
         updated.Scale = Math.Clamp(updated.Scale, 0.75, 1.50);
         Current = updated.Clone();
@@ -77,4 +80,3 @@ public sealed class SettingsService
         SettingsChanged?.Invoke(Current);
     }
 }
-

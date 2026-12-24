@@ -36,7 +36,7 @@ public sealed class StartupService
                 string? exePath = Environment.ProcessPath;
                 if (!string.IsNullOrWhiteSpace(exePath))
                 {
-                    key.SetValue(AppValueName, $"\"{exePath}\"");
+                    key.SetValue(AppValueName, $"\"{exePath}\" --startup");
                 }
             }
             else
@@ -50,4 +50,3 @@ public sealed class StartupService
         }
     }
 }
-
