@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# .NET / WPF build artifacts
+[Bb]in/
+[Oo]bj/
+publish/
+*.user
+*.suo
+.vs/

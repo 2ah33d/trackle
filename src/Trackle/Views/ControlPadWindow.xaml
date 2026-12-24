@@ -1,0 +1,275 @@
+<Window x:Class="Trackle.Views.ControlPadWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Trackle Control Pad"
+        Width="460"
+        Height="300"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        FontFamily="Segoe UI">
+
+    <Window.Resources>
+        <Style x:Key="MediaTileStyle" TargetType="Border">
+            <Setter Property="Background" Value="#2A2A2E" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#3A3A40" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="RootHost" Margin="20" RenderTransformOrigin="0.5,0.5" Opacity="0">
+        <Grid.RenderTransform>
+            <ScaleTransform x:Name="HudScaleTransform" ScaleX="0.96" ScaleY="0.96" />
+        </Grid.RenderTransform>
+
+        <!-- Outer Frame -->
+        <Border x:Name="OuterFrame"
+                Width="420"
+                Height="260"
+                Background="#18181A"
+                BorderBrush="#323236"
+                BorderThickness="1"
+                CornerRadius="22"
+                Padding="8">
+            <Border.Effect>
+                <DropShadowEffect Color="#000000"
+                                  BlurRadius="24"
+                                  ShadowDepth="8"
+                                  Opacity="0.65" />
+            </Border.Effect>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="22*" />
+                    <RowDefinition Height="6" />
+                    <RowDefinition Height="78*" />
+                </Grid.RowDefinitions>
+
+                <!-- Top Row: 3 Equal Media Buttons -->
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Previous Track -->
+                    <Border x:Name="PrevTile"
+                            Grid.Column="0"
+                            Style="{StaticResource MediaTileStyle}"
+                            MouseLeftButtonDown="MediaTile_MouseLeftButtonDown"
+                            MouseLeftButtonUp="PrevTile_MouseLeftButtonUp">
+                        <Path Data="M 14,1 L 7,6.5 L 14,12 Z M 7,1 L 0,6.5 L 7,12 Z"
+                              Fill="#F4F4F5"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center"
+                              Width="16"
+                              Height="13"
+                              Stretch="Uniform" />
+                    </Border>
+
+                    <!-- Play / Pause -->
+                    <Border x:Name="PlayPauseTile"
+                            Grid.Column="2"
+                            Style="{StaticResource MediaTileStyle}"
+                            MouseLeftButtonDown="MediaTile_MouseLeftButtonDown"
+                            MouseLeftButtonUp="PlayPauseTile_MouseLeftButtonUp">
+                        <Path Data="M 0,1 L 7.5,6.5 L 0,12 Z M 10,1.5 L 12.2,1.5 L 12.2,11.5 L 10,11.5 Z M 14.3,1.5 L 16.5,1.5 L 16.5,11.5 L 14.3,11.5 Z"
+                              Fill="#F4F4F5"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center"
+                              Width="18"
+                              Height="13"
+                              Stretch="Uniform" />
+                    </Border>
+
+                    <!-- Next Track -->
+                    <Border x:Name="NextTile"
+                            Grid.Column="4"
+                            Style="{StaticResource MediaTileStyle}"
+                            MouseLeftButtonDown="MediaTile_MouseLeftButtonDown"
+                            MouseLeftButtonUp="NextTile_MouseLeftButtonUp">
+                        <Path Data="M 0,1 L 7,6.5 L 0,12 Z M 7,1 L 14,6.5 L 7,12 Z"
+                              Fill="#F4F4F5"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center"
+                              Width="16"
+                              Height="13"
+                              Stretch="Uniform" />
+                    </Border>
+                </Grid>
+
+                <!-- Bottom Section: Brightness Rail | Center Pad | Volume Rail -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="13*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="74*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="13*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Vertical Rail: Screen Brightness -->
+                    <Grid x:Name="BrightnessRailHost"
+                          Grid.Column="0"
+                          Background="Transparent"
+                          Cursor="SizeNS"
+                          MouseLeftButtonDown="BrightnessRail_MouseLeftButtonDown"
+                          MouseMove="BrightnessRail_MouseMove"
+                          MouseLeftButtonUp="BrightnessRail_MouseLeftButtonUp"
+                          MouseWheel="BrightnessRail_MouseWheel">
+                        <Border x:Name="BrightnessTrack"
+                                Background="#2A2A2E"
+                                CornerRadius="10"
+                                ClipToBounds="True">
+                            <Grid>
+                                <!-- Bottom-to-top fill -->
+                                <Border x:Name="BrightnessFill"
+                                        VerticalAlignment="Bottom"
+                                        Height="90"
+                                        Background="#52525B"
+                                        CornerRadius="10" />
+
+                                <!-- Centered Sun Icon -->
+                                <Canvas Width="18"
+                                        Height="18"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        IsHitTestVisible="False">
+                                    <Ellipse Width="6.4" Height="6.4" Canvas.Left="5.8" Canvas.Top="5.8" Fill="#F4F4F5" />
+                                    <Line X1="9" Y1="1" X2="9" Y2="3.4" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="9" Y1="14.6" X2="9" Y2="17" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="1" Y1="9" X2="3.4" Y2="9" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="14.6" Y1="9" X2="17" Y2="9" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="3.3" Y1="3.3" X2="5" Y2="5" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="13" Y1="13" X2="14.7" Y2="14.7" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="14.7" Y1="3.3" X2="13" Y2="5" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="5" Y1="13" X2="3.3" Y2="14.7" Stroke="#F4F4F5" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                </Canvas>
+                            </Grid>
+                        </Border>
+
+                        <!-- Floating Brightness Thumb Knob + Halo -->
+                        <Canvas x:Name="BrightnessThumbCanvas" IsHitTestVisible="False">
+                            <Grid x:Name="BrightnessThumbGroup" Width="34" Height="34" Opacity="0">
+                                <Ellipse Width="34" Height="34" Fill="#38FDE68A" />
+                                <Ellipse Width="18" Height="18" Fill="#FFFFFF">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Opacity="0.35" />
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                            </Grid>
+                        </Canvas>
+                    </Grid>
+
+                    <!-- Center Area: Neutral Gesture / Dead Zone -->
+                    <Border x:Name="CenterPad"
+                            Grid.Column="2"
+                            Background="#222225"
+                            CornerRadius="10"
+                            MouseLeftButtonDown="CenterPad_MouseLeftButtonDown"
+                            MouseMove="CenterPad_MouseMove"
+                            MouseLeftButtonUp="CenterPad_MouseLeftButtonUp">
+                        <Grid>
+                            <!-- Real-time Percentage / Feedback Readout -->
+                            <StackPanel x:Name="ReadoutPanel"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Opacity="0"
+                                        IsHitTestVisible="False">
+                                <TextBlock x:Name="ReadoutValueText"
+                                           Text="64%"
+                                           FontSize="34"
+                                           FontWeight="SemiBold"
+                                           Foreground="#F4F4F5"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock x:Name="ReadoutLabelText"
+                                           Text="VOLUME"
+                                           FontSize="10"
+                                           FontWeight="SemiBold"
+                                           Foreground="#A1A1AA"
+                                           HorizontalAlignment="Center"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Right Vertical Rail: Master Volume -->
+                    <Grid x:Name="VolumeRailHost"
+                          Grid.Column="4"
+                          Background="Transparent"
+                          Cursor="SizeNS"
+                          MouseLeftButtonDown="VolumeRail_MouseLeftButtonDown"
+                          MouseMove="VolumeRail_MouseMove"
+                          MouseLeftButtonUp="VolumeRail_MouseLeftButtonUp"
+                          MouseDown="VolumeRail_MouseDown"
+                          MouseWheel="VolumeRail_MouseWheel">
+                        <Border x:Name="VolumeTrack"
+                                Background="#2A2A2E"
+                                CornerRadius="10"
+                                ClipToBounds="True">
+                            <Grid>
+                                <!-- Dynamic bright blue fill rising from bottom -->
+                                <Border x:Name="VolumeFill"
+                                        VerticalAlignment="Bottom"
+                                        Height="120"
+                                        Background="#3B82F6"
+                                        CornerRadius="10" />
+
+                                <!-- Dynamic Speaker Icon (click to toggle mute) -->
+                                <Border x:Name="SpeakerIconHitTarget"
+                                        Width="30"
+                                        Height="30"
+                                        Background="Transparent"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Cursor="Hand"
+                                        MouseLeftButtonDown="SpeakerIcon_MouseLeftButtonDown">
+                                    <Path x:Name="SpeakerIconPath"
+                                          Data="M 0,5 L 3.5,5 L 8,1.5 L 8,12.5 L 3.5,9 L 0,9 Z M 10.5,4.2 C 11.7,5.2 11.7,8.8 10.5,9.8 M 12.6,2.2 C 14.8,4.3 14.8,9.7 12.6,11.8"
+                                          Fill="#FFFFFF"
+                                          Stroke="#FFFFFF"
+                                          StrokeThickness="1.3"
+                                          StrokeLineJoin="Round"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          Width="16"
+                                          Height="14"
+                                          Stretch="Uniform"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- Floating Volume Thumb Knob + Translucent Blue/White Halo -->
+                        <Canvas x:Name="VolumeThumbCanvas" IsHitTestVisible="False">
+                            <Grid x:Name="VolumeThumbGroup" Width="34" Height="34">
+                                <Ellipse x:Name="VolumeThumbHalo" Width="34" Height="34" Fill="#4D93C5FD" />
+                                <Ellipse Width="19" Height="19" Fill="#FFFFFF">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="1" Opacity="0.35" />
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                            </Grid>
+                        </Canvas>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
+
